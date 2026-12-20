@@ -24,7 +24,7 @@ source=("linux-$pkgver-${_commit:0:10}.tar.gz::https://github.com/raspberrypi/li
 md5sums=('358ed7a169909388b144c54e6dc89504'
          'e46eff7b6e8682b472459355e26ed645'
          '71ba2c5e8ef21ca87933a53984b34067'
-         '2253e2d9618f003c799fe3f7bf1c8f9e'
+         'd5df9ca23c74b808d62b380ee9b42181'
          '1ff6d6db9da2ad041b066c6c6ee20b22'
          'd1c4dcfe154312542a7629e6fe3a1d6d'
          '5019cc9c926c7300ce46999beb3be5c8')
