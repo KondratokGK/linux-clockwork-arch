@@ -1,6 +1,6 @@
-_commit=c2ad96e1f0a8e5f6b4fab8cfd4534b115eb83394
+_commit=526d55fb9440dd55a74c25aac4d876aad3ffef63
 _srcname=linux-${_commit}
-pkgver=7.0.9
+pkgver=7.3.9
 pkgrel=2
 pkgdesc='Linux'
 url="https://github.com/raspberrypi/linux"
@@ -21,7 +21,7 @@ source=("linux-$pkgver-${_commit:0:10}.tar.gz::https://github.com/raspberrypi/li
         "drivers.zip"
         linux.preset
 )
-md5sums=('3a164f980645fe23b34646c08be76c70'
+md5sums=('358ed7a169909388b144c54e6dc89504'
          'e46eff7b6e8682b472459355e26ed645'
          '71ba2c5e8ef21ca87933a53984b34067'
          '2253e2d9618f003c799fe3f7bf1c8f9e'
@@ -30,7 +30,7 @@ md5sums=('3a164f980645fe23b34646c08be76c70'
          '5019cc9c926c7300ce46999beb3be5c8')
 
 # --- BEGIN: model selector (cm4/cm5) ---
-: "${MODEL:=cm4}"   # Default to cm4 if not set
+: "${MODEL:=cm5-4k}"   # Default to cm5 if not set
 
 # Root pkgbase without model suffix
 _pkgbase_root="linux-rpi-clockwork"
