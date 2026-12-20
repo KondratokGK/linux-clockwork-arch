@@ -1,11 +1,11 @@
 # Custom Linux Kernel for ClockworkPi uConsole (Arch Linux ARM)
 
-This repository provides a **custom Linux kernel (branch 6.16)** for the **ClockworkPi uConsole**, based on the official [Raspberry Pi Linux kernel](https://github.com/raspberrypi/linux) and on the great work by [Rex](https://github.com/ak-rex/ClockworkPi-linux), from which I borrowed and adapted most of the work.
+This repository provides a **custom Linux kernel (branch 7.3)** for the **ClockworkPi uConsole**, based on the official [Raspberry Pi Linux kernel](https://github.com/raspberrypi/linux) and on the great work by [Rex](https://github.com/ak-rex/ClockworkPi-linux), from which I borrowed and adapted most of the work.
 🙏 A very warm thank you to Rex for his excellent repository, which served as the foundation of this project.
 
 ## Overview
 
-- **Kernel version**: 6.16 (customized)
+- **Kernel version**: 7.3 (customized)
 - **Base**: Raspberry Pi upstream kernel
 - **Additional work**: patches, drivers, and device tree overlays for ClockworkPi uConsole
 - **Target**: [Arch Linux ARM](https://archlinuxarm.org/platforms/armv8/broadcom/raspberry-pi-4)
@@ -13,7 +13,7 @@ This repository provides a **custom Linux kernel (branch 6.16)** for the **Clock
 
 ## Features
 
-- Based on the Raspberry Pi kernel branch 6.16.y
+- Based on the Raspberry Pi kernel branch 7.3.y
 - Includes ClockworkPi-specific patches and drivers
 - Device tree overlays adapted for the uConsole hardware
 - Automatic **speaker cutoff when headphones are plugged in**
@@ -26,7 +26,7 @@ This repository provides a **custom Linux kernel (branch 6.16)** for the **Clock
 
 ## Differences from the Raspberry Pi kernel
 
-Compared to the vanilla Raspberry Pi 6.16 kernel, this custom build includes:
+Compared to the vanilla Raspberry Pi 7.3 kernel, this custom build includes:
 
 - **GPU driver**: additional driver required for the ClockworkPi display
 - **Backlight driver**: support for uConsole screen brightness control
