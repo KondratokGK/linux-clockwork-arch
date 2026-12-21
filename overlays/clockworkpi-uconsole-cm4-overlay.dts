@@ -268,13 +268,14 @@
 	fragment@12 {
 		target-path = "/";
 		__overlay__  {
-			ocp8178_backlight: backlight@0 {
-				compatible = "ocp8178-backlight";
+			ocp8178_backlight: backlight {
+				compatible = "ocs,ocp8178";
 
 				/* Backlight control: active-high enable */
-				backlight-control-gpios = <&gpio 9 GPIO_ACTIVE_HIGH>;
+				ctrl-gpios = <&gpio 9 GPIO_ACTIVE_HIGH>;
 
 				default-brightness = <5>;
+				max-brightness = <31>;
 			};
 		};
 	};

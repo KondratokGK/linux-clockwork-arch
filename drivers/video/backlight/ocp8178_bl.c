@@ -1,275 +1,231 @@
+// SPDX-License-Identifier: GPL-2.0-only
 /*
- * ocp8178_bl.c - ocp8178 backlight driver
+ * Orient Chip OCP8178 Backlight Driver
  *
- * This program is free software; you can redistribute it and/or modify
- * it under the terms of the GNU General Public License version 2 as
- * published by the Free Software Foundation.
+ * Copyright (C) 2026 Wim de With
+ *
+ * Author: Wim de With <wf@dewith.io>
  */
 
 #include <linux/backlight.h>
-#include <linux/err.h>
-#include <linux/fb.h>
-#include <linux/gpio.h> /* Only for legacy support */
-#include <linux/gpio/consumer.h>
-#include <linux/init.h>
-#include <linux/kernel.h>
-#include <linux/module.h>
-#include <linux/of.h>
-#include <linux/of_gpio.h>
-#include <linux/platform_data/gpio_backlight.h>
-#include <linux/platform_device.h>
-#include <linux/slab.h>
+#include <linux/bitfield.h>
+#include <linux/bits.h>
 #include <linux/delay.h>
-#include <linux/timer.h>
-#include <linux/poll.h>
-#include <linux/proc_fs.h>
-#include <linux/seq_file.h>
-#include <linux/sched.h>
-#include <linux/interrupt.h>
-#include <linux/irq.h>
-#include <linux/io.h>
-#include <linux/clk.h>
+#include <linux/device.h>
+#include <linux/gpio/consumer.h>
+#include <linux/irqflags.h>
+#include <linux/platform_device.h>
+#include <linux/property.h>
 
-struct ocp8178_backlight {
+#define OCP8178_MAX_BRIGHTNESS 0x1F /* 5 bits */
+
+#define OCP8178_DEVICE_ADDRESS 0x72
+
+#define OCP8178_DATA_RFA BIT(7)
+#define OCP8178_DATA_ADDR GENMASK(6, 5)
+#define OCP8178_DATA_VALUE GENMASK(4, 0)
+
+#define OCP8178_1W_INIT_MAX_RETRIES 5
+#define OCP8178_1W_INIT_SLEEP_US (50 * 1000)
+
+#define OCP8178_T_OFF_US (3 * 1000) /* datasheet specifies at least 2.5 ms */
+#define OCP8178_1W_T_DELAY_US (100 + 10) /* 10 us as safety factor */
+#define OCP8178_1W_T_DETECT_US (260 + 10) /* 10 us as safety factor */
+#define OCP8178_1W_T_START_US 2
+#define OCP8178_1W_T_EOS_US 2
+#define OCP8178_1W_T_WIN_NS (1000 * 1000)
+
+/*
+ * The datasheet specifies 1.7 Kbps to 160 Kbps.
+ * 1 / (160 Kbps) is about 6.67 us, so using 7 us per bit should be fine.
+ * T_HIGH + T_LOW = 7 us
+ * T_HIGH > 2 * T_LOW for high bits
+ * T_LOW > 2 * T_HIGH for low bits
+ */
+#define OCP8178_1W_HIGH_BIT_T_LOW_US 2
+#define OCP8178_1W_HIGH_BIT_T_HIGH_US 5
+#define OCP8178_1W_LOW_BIT_T_LOW_US 5
+#define OCP8178_1W_LOW_BIT_T_HIGH_US 2
+
+struct ocp8178_bl {
 	struct device *dev;
-	struct device *fbdev;
-
 	struct gpio_desc *gpiod;
-	int def_value;
-	int current_value;
 };
 
-#define DETECT_DELAY 200
-#define DETECT_TIME 500
-#define DETECT_WINDOW_TIME 1000
-#define START_TIME 10
-#define END_TIME 10
-#define SHUTDOWN_TIME 3000
-#define LOW_BIT_HIGH_TIME 10
-#define LOW_BIT_LOW_TIME 50
-#define HIGH_BIT_HIGH_TIME 50
-#define HIGH_BIT_LOW_TIME 10
-#define MAX_BRIGHTNESS_VALUE 9
-
-static void entry_1wire_mode(struct ocp8178_backlight *gbl)
+static int ocp8178_bl_enable_onewire(struct ocp8178_bl *ocp8178)
 {
-	unsigned long flags = 0;
-	local_irq_save(flags);
-	gpiod_set_value(gbl->gpiod, 0);
-	mdelay(SHUTDOWN_TIME/1000);
-	gpiod_set_value(gbl->gpiod, 1);
-	udelay(DETECT_DELAY);
-	gpiod_set_value(gbl->gpiod, 0);
-	udelay(DETECT_TIME);
-	gpiod_set_value(gbl->gpiod, 1);
-	udelay(DETECT_WINDOW_TIME);
-	local_irq_restore(flags);
-}
+	u64 start, duration;
 
-static inline void write_bit(struct ocp8178_backlight *gbl, int bit)
-{
-	if (bit) {
-		gpiod_set_value(gbl->gpiod, 0);
-		udelay(HIGH_BIT_LOW_TIME);
-		gpiod_set_value(gbl->gpiod, 1);
-		udelay(HIGH_BIT_HIGH_TIME);
-	} else {
-		gpiod_set_value(gbl->gpiod, 0);
-		udelay(LOW_BIT_LOW_TIME);
-		gpiod_set_value(gbl->gpiod, 1);
-		udelay(LOW_BIT_HIGH_TIME);
+	gpiod_set_value(ocp8178->gpiod, 0);
+	fsleep(OCP8178_T_OFF_US);
+
+	start = ktime_get_ns();
+
+	gpiod_set_value(ocp8178->gpiod, 1);
+	udelay(OCP8178_1W_T_DELAY_US);
+	gpiod_set_value(ocp8178->gpiod, 0);
+	udelay(OCP8178_1W_T_DETECT_US);
+	gpiod_set_value(ocp8178->gpiod, 1);
+
+	duration = ktime_get_ns() - start;
+
+	if (duration >= OCP8178_1W_T_WIN_NS) {
+		dev_err(ocp8178->dev,
+			"onewire detection window exceeded (%llu ns)\n",
+			duration);
+		return -EAGAIN;
 	}
-}
-
-static void write_byte(struct ocp8178_backlight *gbl, int byte)
-{
-	unsigned long flags = 0;
-	unsigned char data = 0x72;
-	int i;
-
-	local_irq_save(flags);
-
-	gpiod_set_value(gbl->gpiod, 1);
-	udelay(START_TIME);
-	for(i = 0; i < 8; i++) {
-		if(data & 0x80) {
-			write_bit(gbl, 1);
-		} else {
-			write_bit(gbl, 0);
-		}
-		data <<= 1;
-	}
-	gpiod_set_value(gbl->gpiod, 0);
-	udelay(END_TIME);
-
-	data = byte & 0x1f;
-
-	gpiod_set_value(gbl->gpiod, 1);
-	udelay(START_TIME);
-	for(i = 0; i < 8; i++) {
-		if(data & 0x80) {
-			write_bit(gbl, 1);
-		} else {
-			write_bit(gbl, 0);
-		}
-		data <<= 1;
-	}
-	gpiod_set_value(gbl->gpiod, 0);
-	udelay(END_TIME);
-	gpiod_set_value(gbl->gpiod, 1);
-
-	local_irq_restore(flags);
-}
-
-unsigned char ocp8178_bl_table[MAX_BRIGHTNESS_VALUE+1] = {0, 1, 4, 8, 12, 16, 20, 24, 28, 31};
-
-static int ocp8178_update_status(struct backlight_device *bl)
-{
-	struct ocp8178_backlight *gbl = bl_get_data(bl);
-	int brightness = bl->props.brightness, i;
-
-	if (bl->props.power != FB_BLANK_UNBLANK ||
-	    bl->props.state & (BL_CORE_SUSPENDED | BL_CORE_FBBLANK))
-		brightness = 0;
-
-	if(brightness > MAX_BRIGHTNESS_VALUE)
-		brightness = MAX_BRIGHTNESS_VALUE;
-
-	for(i = 0; i < 2; i++) {
-		entry_1wire_mode(gbl);
-		write_byte(gbl, ocp8178_bl_table[brightness]);
-	}
-	gbl->current_value = brightness;
 
 	return 0;
 }
 
-static int ocp8178_get_brightness(struct backlight_device *bl)
+static void ocp8178_bl_write_u8(struct ocp8178_bl *ocp8178, u8 value)
 {
-	struct ocp8178_backlight *gbl = bl_get_data(bl);
-	return gbl->current_value;
+	unsigned long flags;
+
+	gpiod_set_value(ocp8178->gpiod, 1);
+	udelay(OCP8178_1W_T_START_US);
+
+	local_irq_save(flags);
+
+	for (int i = 7; i >= 0; i--) {
+		if ((value >> i) & 1) {
+			gpiod_set_value(ocp8178->gpiod, 0);
+			udelay(OCP8178_1W_HIGH_BIT_T_LOW_US);
+			gpiod_set_value(ocp8178->gpiod, 1);
+			udelay(OCP8178_1W_HIGH_BIT_T_HIGH_US);
+		} else {
+			gpiod_set_value(ocp8178->gpiod, 0);
+			udelay(OCP8178_1W_LOW_BIT_T_LOW_US);
+			gpiod_set_value(ocp8178->gpiod, 1);
+			udelay(OCP8178_1W_LOW_BIT_T_HIGH_US);
+		}
+	}
+
+	gpiod_set_value(ocp8178->gpiod, 0);
+	udelay(OCP8178_1W_T_EOS_US);
+	gpiod_set_value(ocp8178->gpiod, 1);
+
+	local_irq_restore(flags);
 }
 
-static bool ocp8178_controls_device(struct backlight_device *bl, struct device *display_dev)
+static void ocp8178_bl_set_brightness(struct ocp8178_bl *ocp8178, u8 brightness)
 {
-	struct ocp8178_backlight *gbl = bl_get_data(bl);
-	return !gbl->fbdev || gbl->fbdev == display_dev;
+	u8 data = 0;
+
+	/*
+	 * We cannot set RFA (request for acknowledge) unless the GPIO pin is
+	 * configured as open drain.
+	 */
+	data |= FIELD_PREP(OCP8178_DATA_RFA, 0);
+	data |= FIELD_PREP(OCP8178_DATA_ADDR, 0);
+	data |= FIELD_PREP(OCP8178_DATA_VALUE, brightness);
+
+	ocp8178_bl_write_u8(ocp8178, OCP8178_DEVICE_ADDRESS);
+	ocp8178_bl_write_u8(ocp8178, data);
 }
 
-static const struct backlight_ops ocp8178_backlight_ops = {
+static int ocp8178_bl_update_status(struct backlight_device *bl)
+{
+	struct ocp8178_bl *ocp8178 = bl_get_data(bl);
+	u8 brightness = backlight_get_brightness(bl);
+
+	ocp8178_bl_set_brightness(ocp8178, brightness);
+	return 0;
+}
+
+static const struct backlight_ops ocp8178_bl_ops = {
 	.options = BL_CORE_SUSPENDRESUME,
-	.update_status = ocp8178_update_status,
-	.get_brightness = ocp8178_get_brightness,
-	.controls_device = ocp8178_controls_device,
+	.update_status = ocp8178_bl_update_status,
 };
 
-static int ocp8178_probe_dt(struct platform_device *pdev,
-				   struct ocp8178_backlight *gbl)
+static int ocp8178_bl_probe(struct platform_device *pdev)
 {
 	struct device *dev = &pdev->dev;
-	struct device_node *np = dev->of_node;
-	enum gpiod_flags flags;
-	int ret = 0;
-	u32 value32;
-
-	of_property_read_u32(np, "default-brightness", &value32);
-	if(value32 > MAX_BRIGHTNESS_VALUE)
-		gbl->def_value = MAX_BRIGHTNESS_VALUE;
-	else
-		gbl->def_value = value32;
-	flags = gbl->def_value ? GPIOD_OUT_HIGH : GPIOD_OUT_LOW;
-
-	gbl->gpiod = devm_gpiod_get(dev, "backlight-control", flags);
-	if (IS_ERR(gbl->gpiod)) {
-		ret = PTR_ERR(gbl->gpiod);
-
-		if (ret != -EPROBE_DEFER) {
-			dev_err(dev,
-				"Error: The gpios parameter is missing or invalid.\n");
-		}
-	}
-
-	return ret;
-}
-
-static struct backlight_device *backlight;
-
-static int ocp8178_probe(struct platform_device *pdev)
-{
-	struct backlight_properties props;
 	struct backlight_device *bl;
-	struct ocp8178_backlight *gbl;
-	struct device_node *np = pdev->dev.of_node;
-	int ret;
+	struct backlight_properties props;
+	struct ocp8178_bl *ocp8178;
+	u32 max_brightness, brightness;
+	int ret, retries;
 
-	if ( !np) {
-		dev_err(&pdev->dev,
-			"failed to find platform data or device tree node.\n");
-		return -ENODEV;
-	}
-
-	gbl = devm_kzalloc(&pdev->dev, sizeof(*gbl), GFP_KERNEL);
-	if (gbl == NULL)
+	ocp8178 = devm_kzalloc(dev, sizeof(*ocp8178), GFP_KERNEL);
+	if (!ocp8178)
 		return -ENOMEM;
 
-	gbl->dev = &pdev->dev;
+	ocp8178->dev = dev;
 
-	ret = ocp8178_probe_dt(pdev, gbl);
+	ret = device_property_read_u32(dev, "max-brightness", &max_brightness);
 	if (ret)
-		return ret;
-
-	gbl->current_value = gbl->def_value;
-
-	memset(&props, 0, sizeof(props));
-	props.type = BACKLIGHT_RAW;
-	props.max_brightness = MAX_BRIGHTNESS_VALUE;
-	bl = devm_backlight_device_register(&pdev->dev, dev_name(&pdev->dev),
-					&pdev->dev, gbl, &ocp8178_backlight_ops,
-					&props);
-	if (IS_ERR(bl)) {
-		dev_err(&pdev->dev, "failed to register backlight\n");
-		return PTR_ERR(bl);
+		max_brightness = OCP8178_MAX_BRIGHTNESS;
+	if (max_brightness > OCP8178_MAX_BRIGHTNESS) {
+		dev_warn(dev, "max brightness exceeds hardware limit\n");
+		max_brightness = OCP8178_MAX_BRIGHTNESS;
 	}
 
-//	entry_1wire_mode(gbl);
+	ret = device_property_read_u32(dev, "default-brightness", &brightness);
+	if (ret)
+		brightness = max_brightness;
+	if (brightness > max_brightness) {
+		dev_warn(dev, "default brightness exceeds max brightness\n");
+		brightness = max_brightness;
+	}
 
-	bl->props.brightness = gbl->def_value;
-	backlight_update_status(bl);
+	ocp8178->gpiod = devm_gpiod_get(dev, "ctrl", GPIOD_OUT_LOW);
+	if (IS_ERR(ocp8178->gpiod))
+		return dev_err_probe(dev, PTR_ERR(ocp8178->gpiod),
+				     "GPIO missing or invalid\n");
+	if (gpiod_cansleep(ocp8178->gpiod))
+		return dev_err_probe(dev, -EINVAL,
+				     "sleeping GPIO not supported\n");
+	gpiod_set_consumer_name(ocp8178->gpiod, dev_name(dev));
+
+	for (retries = 0; retries < OCP8178_1W_INIT_MAX_RETRIES; retries++) {
+		ret = ocp8178_bl_enable_onewire(ocp8178);
+		if (!ret)
+			break;
+		if (ret != -EAGAIN)
+			return ret;
+		fsleep(OCP8178_1W_INIT_SLEEP_US);
+	}
+	if (retries >= OCP8178_1W_INIT_MAX_RETRIES)
+		return dev_err_probe(dev, -ETIMEDOUT,
+				     "failed to initialize onewire protocol\n");
+
+	props = (typeof(props)){
+		.type = BACKLIGHT_RAW,
+		.brightness = brightness,
+		.max_brightness = max_brightness,
+		.power = BACKLIGHT_POWER_ON,
+		.scale = BACKLIGHT_SCALE_NON_LINEAR,
+	};
+
+	bl = devm_backlight_device_register(dev, dev_name(dev), dev, ocp8178,
+					    &ocp8178_bl_ops, &props);
+	if (IS_ERR(bl))
+		return dev_err_probe(dev, PTR_ERR(bl),
+				     "failed to register backlight\n");
 
 	platform_set_drvdata(pdev, bl);
+	backlight_update_status(bl);
 
-	backlight = bl;
 	return 0;
 }
 
-static int ocp8178_suspend(struct platform_device *pdev, pm_message_t state)
-{
-	return 0;
-}
-
-static int ocp8178_resume(struct platform_device *pdev)
-{
-	return 0;
-}
-
-static struct of_device_id ocp8178_of_match[] = {
-	{ .compatible = "ocp8178-backlight" },
+static const struct of_device_id ocp8178_bl_of_match[] = {
+	{ .compatible = "ocs,ocp8178" },
 	{ /* sentinel */ }
 };
+MODULE_DEVICE_TABLE(of, ocp8178_bl_of_match);
 
-MODULE_DEVICE_TABLE(of, ocp8178_of_match);
-
-static struct platform_driver ocp8178_driver = {
-	.driver		= {
-		.name		= "ocp8178-backlight",
-		.of_match_table = of_match_ptr(ocp8178_of_match),
+static struct platform_driver ocp8178_bl_driver = {
+	.driver = {
+		.name = "ocp8178-bl",
+		.of_match_table = ocp8178_bl_of_match,
 	},
-	.probe		= ocp8178_probe,
-	.suspend		= ocp8178_suspend,
-	.resume		= ocp8178_resume,
+	.probe = ocp8178_bl_probe,
 };
+module_platform_driver(ocp8178_bl_driver);
 
-module_platform_driver(ocp8178_driver);
-
-MODULE_DESCRIPTION("OCP8178 Driver");
+MODULE_AUTHOR("Wim de With <wf@dewith.io>");
+MODULE_DESCRIPTION("Orient Chip OCP8178 Backlight Driver");
 MODULE_LICENSE("GPL");
