@@ -26,7 +26,7 @@ md5sums=('358ed7a169909388b144c54e6dc89504'
          '71ba2c5e8ef21ca87933a53984b34067'
          '52526ff2d058ef4dab26a7022a078a27'
          '304e63684bd431a3fd3fe90b2a6308a8'
-         '8ded4356be3cff62f3692dd556369369'
+         '8b149dfcbb1614293dc3c1c3d2daee43'
          '5019cc9c926c7300ce46999beb3be5c8')
 
 # --- BEGIN: model selector (cm4/cm5) ---
