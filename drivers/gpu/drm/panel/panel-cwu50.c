@@ -3,6 +3,8 @@
 #include <drm/drm_modes.h>
 #include <drm/drm_mipi_dsi.h>
 #include <drm/drm_panel.h>
+#include <drm/drm_of.h>
+
 #include <linux/backlight.h>
 #include <linux/gpio/consumer.h>
 #include <linux/regulator/consumer.h>
@@ -713,9 +715,11 @@ static int cwu50_probe(struct mipi_dsi_device *dsi)
 	struct cwu50 *ctx;
 	int ret, err;
 
-	ctx = devm_kzalloc(dev, sizeof(*ctx), GFP_KERNEL);
-	if (!ctx)
-		return -ENOMEM;
+	ctx = devm_drm_panel_alloc(dev, struct cwu50, panel,
+                           &cwu50_drm_funcs,
+                           DRM_MODE_CONNECTOR_DSI);
+	if (IS_ERR(ctx))
+    		return PTR_ERR(ctx);
 
 	mipi_dsi_set_drvdata(dsi, ctx);
 	ctx->dev = dev;
@@ -791,7 +795,7 @@ static int cwu50_probe(struct mipi_dsi_device *dsi)
 		return PTR_ERR(ctx->backlight);
 	}
 
-	ret = of_drm_get_panel_orientation(dev->of_node, &ctx->orientation);
+	ret = drm_of_get_panel_orientation(dev->of_node, &ctx->orientation);
 	if (ret) {
 		dev_err(dev, "%pOF: failed to get orientation %d\n", dev->of_node, ret);
 		return ret;
@@ -799,15 +803,15 @@ static int cwu50_probe(struct mipi_dsi_device *dsi)
 
 	ctx->panel.prepare_prev_first = true;
 
-	drm_panel_init(&ctx->panel, dev, &cwu50_drm_funcs, DRM_MODE_CONNECTOR_DSI);
+	ret = devm_drm_panel_add(dev, &ctx->panel);
+	if (ret)
+    		return ret;
 
-	drm_panel_add(&ctx->panel);
 
 	ret = mipi_dsi_attach(dsi);
 	if (ret < 0) {
-		dev_err(dev, "mipi_dsi_attach() failed: %d\n", ret);
-		drm_panel_remove(&ctx->panel);
-		return ret;
+    		dev_err(dev, "mipi_dsi_attach() failed: %d\n", ret);
+    		return ret;
 	}
 
 	return 0;
@@ -815,10 +819,7 @@ static int cwu50_probe(struct mipi_dsi_device *dsi)
 
 static void cwu50_remove(struct mipi_dsi_device *dsi)
 {
-	struct cwu50 *ctx = mipi_dsi_get_drvdata(dsi);
-
 	mipi_dsi_detach(dsi);
-	drm_panel_remove(&ctx->panel);
 }
 
 static const struct of_device_id cwu50_of_match[] = {
